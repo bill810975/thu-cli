@@ -222,6 +222,16 @@
     ]
   },
   {
+    "name": "cbc",
+    "version": "0.1.2",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/RustCrypto/block-modes",
+    "notice_files": [
+      "LICENSE-MIT",
+      "LICENSE-APACHE"
+    ]
+  },
+  {
     "name": "cc",
     "version": "1.10.0",
     "license": "MIT OR Apache-2.0",

@@ -3,7 +3,7 @@ use crate::session::Session;
 use aes::Aes128;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyInit};
+use cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit};
 use rand::{rngs::OsRng, RngCore};
 use reqwest::{
     header::{HeaderMap, HeaderValue},
@@ -535,12 +535,18 @@ fn random_aes_key() -> String {
 }
 
 fn aes_encrypt(plaintext: &[u8], key: &str) -> Result<String> {
-    let encrypted = ecb::Encryptor::<Aes128>::new_from_slice(key.as_bytes())
+    let mut iv = [0_u8; 16];
+    OsRng.fill_bytes(&mut iv);
+    let encrypted = cbc::Encryptor::<Aes128>::new_from_slices(key.as_bytes(), &iv)
         .map_err(|_| anyhow!("Invalid wsbx AES key"))?
         .encrypt_padded_vec_mut::<Pkcs7>(plaintext);
-    Ok(STANDARD.encode(encrypted))
+    let mut payload = Vec::with_capacity(iv.len() + encrypted.len());
+    payload.extend_from_slice(&iv);
+    payload.extend_from_slice(&encrypted);
+    Ok(STANDARD.encode(payload))
 }
 
+#[cfg(test)]
 fn aes_decrypt(encrypted: &str, key: &str) -> Result<Zeroizing<String>> {
     let compact: String = encrypted
         .chars()
@@ -549,12 +555,27 @@ fn aes_decrypt(encrypted: &str, key: &str) -> Result<Zeroizing<String>> {
     let encrypted = STANDARD
         .decode(compact)
         .context("Invalid encrypted wsbx response")?;
-    let plaintext = ecb::Decryptor::<Aes128>::new_from_slice(key.as_bytes())
-        .map_err(|_| anyhow!("Invalid wsbx AES key"))?
-        .decrypt_padded_vec_mut::<Pkcs7>(&encrypted)
-        .map_err(|_| anyhow!("Invalid wsbx response padding"))?;
+    let plaintext = decrypt_cbc(&encrypted, key)?;
     let text = String::from_utf8(plaintext).context("Invalid UTF-8 in wsbx response")?;
     Ok(Zeroizing::new(text))
+}
+
+fn decrypt_cbc(encrypted: &[u8], key: &str) -> Result<Vec<u8>> {
+    if encrypted.len() < 32 || !encrypted.len().is_multiple_of(16) {
+        bail!("Invalid encrypted wsbx response")
+    }
+    let (iv, ciphertext) = encrypted.split_at(16);
+    cbc::Decryptor::<Aes128>::new_from_slices(key.as_bytes(), iv)
+        .map_err(|_| anyhow!("Invalid wsbx AES key"))?
+        .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
+        .map_err(|_| anyhow!("Invalid wsbx response padding"))
+}
+
+fn decrypt_legacy_ecb(encrypted: &[u8], key: &str) -> Result<Vec<u8>> {
+    ecb::Decryptor::<Aes128>::new_from_slice(key.as_bytes())
+        .map_err(|_| anyhow!("Invalid wsbx AES key"))?
+        .decrypt_padded_vec_mut::<Pkcs7>(encrypted)
+        .map_err(|_| anyhow!("Invalid wsbx response padding"))
 }
 
 fn rsa_encrypt_key(key: &str) -> Result<String> {
@@ -597,8 +618,16 @@ fn decrypt_response(body: &[u8], key: &str) -> Result<Value> {
     } else {
         trimmed.to_owned()
     };
-    let plaintext = aes_decrypt(&encoded, key)?;
-    serde_json::from_str(&plaintext).context("Invalid decrypted wsbx response JSON")
+    let encrypted = STANDARD
+        .decode(encoded)
+        .context("Invalid encrypted wsbx response")?;
+    if let Ok(plaintext) = decrypt_cbc(&encrypted, key) {
+        if let Ok(value) = serde_json::from_slice(&plaintext) {
+            return Ok(value);
+        }
+    }
+    let plaintext = decrypt_legacy_ecb(&encrypted, key)?;
+    serde_json::from_slice(&plaintext).context("Invalid decrypted wsbx response JSON")
 }
 
 fn envelope_code(value: &Value) -> Option<String> {
@@ -3602,13 +3631,32 @@ mod tests {
     };
 
     #[test]
-    fn aes_roundtrip_matches_ecb_pkcs7_contract() {
+    fn aes_roundtrip_matches_cbc_pkcs7_contract() {
         let key = "0123456789abcdef";
         let plaintext = br#"{"data":{"hello":"world"}}"#;
         let encrypted = aes_encrypt(plaintext, key).unwrap();
         assert_eq!(
             aes_decrypt(&encrypted, key).unwrap().as_str(),
             std::str::from_utf8(plaintext).unwrap()
+        );
+    }
+
+    #[test]
+    fn wsbx_payload_uses_a_random_iv_prefix() {
+        let key = "0123456789abcdef";
+        let plaintext = br#"{"ticket":"fixture"}"#;
+        let first = aes_encrypt(plaintext, key).unwrap();
+        let second = aes_encrypt(plaintext, key).unwrap();
+        let encrypted = STANDARD.decode(first).unwrap();
+
+        assert_ne!(
+            STANDARD.decode(second).unwrap(),
+            encrypted,
+            "CBC payloads with the same key and plaintext must use different IVs"
+        );
+        assert!(
+            encrypted.len() >= plaintext.len().div_ceil(16) * 16 + 16,
+            "the encoded payload must contain an IV followed by a padded ciphertext"
         );
     }
 
@@ -4230,6 +4278,18 @@ mod tests {
         assert_eq!(data["fileName"], "digital_99990000000000000001.pdf");
         assert_eq!(data["fileType"], "pdf");
         assert!(data.get("code").is_none());
+    }
+
+    #[test]
+    fn legacy_ecb_response_is_still_decoded() {
+        let key = "0123456789abcdef";
+        let plaintext = br#"{"code":"1001","msg":"ok","data":{"value":1}}"#;
+        let encrypted = ecb::Encryptor::<Aes128>::new_from_slice(key.as_bytes())
+            .unwrap()
+            .encrypt_padded_vec_mut::<Pkcs7>(plaintext);
+        let body = serde_json::to_vec(&STANDARD.encode(encrypted)).unwrap();
+
+        assert_eq!(decrypt_response(&body, key).unwrap()["data"]["value"], 1);
     }
 
     #[tokio::test]

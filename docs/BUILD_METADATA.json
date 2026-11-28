@@ -1,7 +1,7 @@
 {
   "package": "thu-cli",
-  "version": "0.1.6",
-  "date": "2026-11-11",
+  "version": "0.1.7",
+  "date": "2026-11-28",
   "verified_target": "aarch64-apple-darwin",
   "binary_bundled": false,
   "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
@@ -16,8 +16,8 @@
     "app": 13
   },
   "tests": {
-    "total": 145,
-    "library": 125,
+    "total": 147,
+    "library": 127,
     "cli_unit": 2,
     "cli_integration": 18
   },

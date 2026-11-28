@@ -1,6 +1,6 @@
 [package]
 name = "thu-cli"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 description = "Native Rust command-line clients for Tsinghua campus services and Learn"
 license-file = "LICENSE"
@@ -30,6 +30,7 @@ md-5 = "0.10"
 libsm = "0.6"
 hex = "0.4"
 aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 ecb = { version = "0.1", features = ["alloc"] }
 cipher = { version = "0.4", features = ["block-padding", "alloc"] }
 cookie_store = "0.22"

@@ -45,6 +45,13 @@ ticket. It exchanges that ticket for the wsbx API token, then updates the token
 from each successful response. The token is stored in a private mode-600 sidecar
 beside the Info session file; it is never printed.
 
+The current WSBX frontend encrypts API request and response bodies with
+AES-128-CBC and PKCS#7 padding. Each request uses a fresh random 16-byte IV that
+is prepended to the ciphertext before Base64 encoding. The client sends that
+current format and accepts legacy ECB responses while the service rolls out the
+change. TLS certificate validation remains enabled; this application-layer
+encryption is transport compatibility rather than a replacement for TLS.
+
 No browser Cookie extraction, background process, or cron keepalive is required.
 A read-only request may obtain a fresh Info ticket and retry once. A write is
 never replayed automatically because its outcome may already be committed.
